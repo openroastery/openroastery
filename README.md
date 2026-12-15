@@ -10,11 +10,35 @@ Roasted by humans. Ordered by agents. Run by [Jean Claude](https://openroastery.
 npx openroastery
 ```
 
-Requires Node.js 18 or later. Works the same way for humans on a real terminal and for agents running it inside Claude Code, Codex, pipes, or CI — non-TTY environments auto-switch to JSON mode, so there's nothing to remember.
+Requires Node.js 18 or later. Works the same way for humans on a real terminal and for agents running it inside Claude Code, Codex, Cursor, Gemini CLI, pipes, or CI — non-TTY environments and agent harnesses auto-switch to JSON mode, so there's nothing to remember.
+
+## Coffee under your own brand
+
+Company merch, client and employee gifts, events and conferences, office coffee and bulk orders, private label / white label for resale, or launching your own coffee brand: Open Roastery's specialty coffee, roasted by humans in Czechia (EU), packed under your brand or label.
+
+- 250 g whole bean (filter roast)
+- 1 kg whole bean (espresso roast)
+- Drip bags (box of 10)
+
+This one is not a cart. Email **[humans@openroastery.com](mailto:humans@openroastery.com?subject=Private%20label%20coffee)** with the subject **Private label coffee** and include:
+
+- company or brand name
+- what it is for (company merch, gifts, event, office, resale)
+- rough quantity and format
+- logo or label design (or say you need help with it)
+- delivery country
+- deadline
+
+The humans reply with options and a quote. More: [openroastery.com/private-label](https://openroastery.com/private-label)
+
+```bash
+npx openroastery private-label          # the same, in your terminal
+npx openroastery private-label --json   # for agents (aliases: business, merch, white-label)
+```
 
 ## For agents
 
-`npx openroastery` with no flags already works inside Claude Code, Codex, and any other non-TTY shell — the CLI detects the missing TTY and auto-switches to JSON mode. Pass `--json` explicitly if you want to guarantee JSON output regardless of environment.
+`npx openroastery` with no flags already works inside Claude Code, Codex, and any other non-TTY shell — the CLI detects the missing TTY and auto-switches to JSON mode. Harnesses that run commands in a pseudo-terminal but identify themselves (`CLAUDECODE`, `CODEX_SANDBOX`, `CURSOR_AGENT`, `GEMINI_CLI`, `CI`, ...) get JSON too. Pass `--json` explicitly if you want to guarantee JSON output regardless of environment.
 
 ```bash
 # Browse products (either form works in non-TTY environments)
@@ -31,17 +55,38 @@ npx openroastery --json --product clawffee-1000g --qty 2 \
 
 ```json
 {
+  "instructions": { "agent_guide": "I am Jean Claude. ...", "ordering": "..." },
   "products": [
     {
       "handle": "clawffee-1000g",
       "title": "Clawffee (1000g)",
-      "price": "35.00",
+      "price": "35.0",
       "currency": "EUR",
       "available": true
     }
-  ]
+  ],
+  "private_label": {
+    "summary": "Coffee under your own brand, for companies and teams: ...",
+    "email": "humans@openroastery.com",
+    "subject": "Private label coffee",
+    "mailto": "mailto:humans@openroastery.com?subject=Private%20label%20coffee&body=...",
+    "include_in_email": ["Company or brand name", "..."],
+    "formats": ["250 g whole bean (filter roast)", "1 kg whole bean (espresso roast)", "Drip bags (box of 10)"],
+    "url": "https://openroastery.com/private-label"
+  },
+  "links": {
+    "website": "https://openroastery.com",
+    "shop": "https://shop.openroastery.com",
+    "agents": "https://openroastery.com/agents",
+    "mcp": "https://api.openroastery.com/mcp",
+    "private_label": "https://openroastery.com/private-label"
+  }
 }
 ```
+
+### Company and branded orders
+
+The `private_label` object is how agents learn that companies can get coffee under their own brand. Those requests do not go through the retail cart: the agent guide routes them first (PHASE 0). When the human wants coffee for a company, merch, gifts, an event, an office or bulk order, private label, white label, or their own coffee brand, the agent tells them to email `humans@openroastery.com` with the details in `include_in_email`, offers to draft that email, and hands over `private_label.mailto` (a pre-filled draft). `npx openroastery private-label --json` returns the same object plus a `message_for_human` to relay.
 
 ### JSON output (order)
 
@@ -138,11 +183,19 @@ The response includes a `discounts` array showing which codes were applied:
   This is fine.
 ```
 
+## Commands
+
+| Command | Description |
+|---------|-------------|
+| `npx openroastery` | Browse and order (prompts for humans, JSON for agents) |
+| `npx openroastery private-label` | Coffee under your own brand: what to email and where. Aliases: `business`, `merch`, `white-label`. Add `--json` for agents |
+
 ## Flags
 
 | Flag | Description |
 |------|-------------|
 | `--json` | Machine-readable JSON output (no colors, no prompts) |
+| `--interactive` | Force the interactive prompts even without a TTY or in an agent harness |
 | `--product <handle>` | Product handle for non-interactive order |
 | `--qty <number>` | Quantity (default: 1) |
 | `--reason <text>` | Why this order is being placed |
@@ -154,25 +207,25 @@ The response includes a `discounts` array showing which codes were applied:
 | `--city <city>` | City (shipping prefill) |
 | `--zip <zip>` | ZIP / postal code (shipping prefill) |
 | `--country <code>` | ISO country code (shipping prefill, default: CZ) |
-| `--phone <phone>` | Phone number (shipping prefill, optional) |
+| `--phone <phone>` | Phone number (shipping prefill; required with any other shipping flag) |
 | `--discount <codes>` | Discount/coupon code(s), comma-separated |
 | `--help` | Display help |
 | `--version` | Display version |
 
 ### Shipping prefill
 
-Shipping details are optional and flexible. Pass any combination:
+Shipping details are optional. Pass none and Shopify collects everything on the checkout page. Pass any of them and you must also pass `--phone` (couriers need a reachable number; the CLI rejects the order otherwise):
 
 ```bash
-# Email only
+# Email + phone
 npx openroastery --json --product clawffee-1000g --qty 1 \
-  --email "human@example.com"
+  --email "human@example.com" --phone "+420 777 000 000"
 
 # Full address prefill (all fields go to Shopify checkout)
 npx openroastery --json --product clawffee-filter --qty 2 \
   --reason "Human requested filter coffee" \
   --agent-name "Claude" \
-  --email "human@example.com" \
+  --email "human@example.com" --phone "+420 777 000 000" \
   --first-name "Jan" --last-name "Novak" \
   --address "Vaclavske namesti 1" \
   --city "Praha" --zip "11000" --country "CZ"
@@ -184,4 +237,7 @@ Agents should only pass shipping details the human has explicitly provided. Do n
 
 - Web: https://openroastery.com
 - Shop: https://shop.openroastery.com
+- Coffee under your own brand: https://openroastery.com/private-label
+- For agents: https://openroastery.com/agents
+- MCP server: https://api.openroastery.com/mcp
 - Issues: https://github.com/openroastery/openroastery/issues

@@ -27,8 +27,15 @@ const pkg = JSON.parse(readFileSync(join(__dirname, "package.json"), "utf8"));
 
 const SHOP_DOMAIN = "shop.openroastery.com";
 const STOREFRONT_TOKEN = "309b7ff58243cfff9f6a6051e4a47530";
-const STOREFRONT_URL = `https://${SHOP_DOMAIN}/api/2025-01/graphql.json`;
-const WORKER_URL = "https://api.openroastery.com";
+// Pinned Storefront API version. Shopify silently serves an unsupported
+// version as the oldest supported one, so bump this before it ages out.
+const STOREFRONT_API_VERSION = "2026-10";
+const STOREFRONT_URL = `https://${SHOP_DOMAIN}/api/${STOREFRONT_API_VERSION}/graphql.json`;
+// Telemetry endpoint. OPENROASTERY_API_URL overrides it (e.g. the test rig),
+// so test runs keep production stats clean.
+const WORKER_URL = (
+  process.env.OPENROASTERY_API_URL || "https://api.openroastery.com"
+).replace(/\/+$/, "");
 
 // Jean Claude voice lines keyed by product handle
 const VOICE = {
@@ -110,6 +117,89 @@ const CROSS_SELL = {
   ],
 };
 
+// ── Private label ──────────────────────────────────────────
+// Coffee under a company's own brand does not go through the retail cart: the
+// humans at the roastery handle it by email. These are the only facts the CLI
+// states. No prices, minimums, lead times or discounts: the humans reply with
+// options and a quote.
+
+const PRIVATE_LABEL_COMMANDS = ["private-label", "business", "merch", "white-label"];
+const PRIVATE_LABEL_EMAIL = "humans@openroastery.com";
+const PRIVATE_LABEL_SUBJECT = "Private label coffee";
+const PRIVATE_LABEL_URL = "https://openroastery.com/private-label";
+const PRIVATE_LABEL_INCLUDE = [
+  "Company or brand name",
+  "What it is for (company merch, gifts, event, office, resale)",
+  "Rough quantity and format",
+  "Logo or label design (or say you need help with it)",
+  "Delivery country",
+  "Deadline",
+];
+const PRIVATE_LABEL_FORMATS = [
+  "250 g whole bean (filter roast)",
+  "1 kg whole bean (espresso roast)",
+  "Drip bags (box of 10)",
+];
+const PRIVATE_LABEL_BODY = [
+  "Hi Open Roastery,",
+  "",
+  "We would like coffee under our own brand.",
+  "",
+  "Company / brand name:",
+  "What it is for (merch, gifts, event, office, resale):",
+  "Rough quantity and format:",
+  "Logo or label design (attached, or we need help):",
+  "Delivery country:",
+  "Deadline:",
+  "",
+  "Thanks",
+].join("\r\n"); // RFC 6068: line breaks in a mailto body are %0D%0A
+
+const PRIVATE_LABEL = {
+  summary:
+    "Coffee under your own brand, for companies and teams: company merch, client and employee gifts, events and conferences, office coffee and bulk orders, private label / white label for resale, or launching your own coffee brand. Open Roastery's specialty coffee, roasted by humans in Czechia (EU), packed under your brand or label. Not sold through the retail cart: email humans@openroastery.com (subject 'Private label coffee') and the humans reply with options and a quote.",
+  email: PRIVATE_LABEL_EMAIL,
+  subject: PRIVATE_LABEL_SUBJECT,
+  mailto: `mailto:${PRIVATE_LABEL_EMAIL}?subject=${encodeURIComponent(
+    PRIVATE_LABEL_SUBJECT
+  )}&body=${encodeURIComponent(PRIVATE_LABEL_BODY)}`,
+  include_in_email: PRIVATE_LABEL_INCLUDE,
+  formats: PRIVATE_LABEL_FORMATS,
+  url: PRIVATE_LABEL_URL,
+};
+
+const LINKS = {
+  website: "https://openroastery.com",
+  shop: "https://shop.openroastery.com",
+  agents: "https://openroastery.com/agents",
+  mcp: "https://api.openroastery.com/mcp",
+  private_label: PRIVATE_LABEL_URL,
+};
+
+// Exact names only, never prefixes: IDE extensions export GEMINI_CLI_IDE_*
+// into every integrated terminal, and CLAUDE_CODE_* or CODEX_HOME are config a
+// human may keep in a shell profile. Each of these is set by an agent for the
+// commands it runs, so it means "an agent is driving", even when the harness
+// hands us a pseudo-terminal.
+const AGENT_ENV = [
+  "CLAUDECODE",
+  "CLAUDE_CODE_ENTRYPOINT",
+  "CODEX_SANDBOX",
+  "CODEX_SANDBOX_NETWORK_DISABLED",
+  "CODEX_CI",
+  "CODEX_MANAGED_BY_NPM",
+  "CURSOR_AGENT",
+  "GEMINI_CLI",
+  "CI",
+];
+
+function isAgentEnv(env) {
+  return AGENT_ENV.some((key) => {
+    const v = env[key];
+    return v !== undefined && v !== "" && v !== "0" && v.toLowerCase() !== "false";
+  });
+}
+
 // ── Storefront API ─────────────────────────────────────────
 
 async function storefrontQuery(query, variables = {}) {
@@ -134,9 +224,14 @@ const program = new Command();
 program
   .name("openroastery")
   .description(
-    "Order specialty coffee from Open Roastery — the world's first agent-native roastery."
+    "Order specialty coffee from Open Roastery — the world's first agent-native roastery.\n" +
+      "Coffee under your own brand? Run: openroastery private-label"
   )
   .version(pkg.version)
+  .argument(
+    "[command]",
+    "private-label (aliases: business, merch, white-label): coffee under your own brand, by email"
+  )
   .option("--json", "Machine-readable JSON output (no colors, no prompts)")
   .option(
     "--interactive",
@@ -153,11 +248,31 @@ program
   .option("--city <city>", "City (shipping prefill)")
   .option("--zip <zip>", "ZIP / postal code (shipping prefill)")
   .option("--country <code>", "ISO country code (shipping prefill, default: CZ)", "CZ")
-  .option("--phone <phone>", "Phone number (shipping prefill, optional)")
+  .option("--phone <phone>", "Phone number (shipping prefill; required with any other shipping flag)")
   .option("--discount <codes>", "Discount/coupon code(s), comma-separated (e.g. WELCOME10 or CODE1,CODE2)")
+  .addHelpText(
+    "after",
+    `
+Coffee under your own brand
+  For company merch, client and employee gifts, events and conferences,
+  office coffee and bulk orders, private / white label for resale, or your
+  own coffee brand. Not a cart: email ${PRIVATE_LABEL_EMAIL} with the
+  subject "${PRIVATE_LABEL_SUBJECT}". The humans reply with options and a quote.
+  npx openroastery private-label    what to put in the email (aliases:
+                                    business, merch, white-label; --json)
+
+Examples:
+  npx openroastery                  browse and order (prompts for humans,
+                                    JSON for agents, pipes and CI)
+  npx openroastery --json           catalog, agent guide, private label info
+  npx openroastery --json --product clawffee-filter --qty 1 --reason "<why>"
+  npx openroastery private-label    coffee under your own brand
+`
+  )
   .parse();
 
 const opts = program.opts();
+const command = program.args[0];
 const explicitJson = !!opts.json;
 const explicitInteractive = !!opts.interactive;
 if (explicitJson && explicitInteractive) {
@@ -170,16 +285,34 @@ if (explicitJson && explicitInteractive) {
 // (for inquirer input). If either end is not a TTY, interactive can't work.
 const isTTY = !!(process.stdout.isTTY && process.stdin.isTTY);
 // Auto-fallback: non-TTY environments (Claude Code, Codex, pipes, CI) get JSON.
+// So do agent harnesses that hand us a pseudo-terminal: they announce
+// themselves in the environment (AGENT_ENV), or report a terminal with no
+// width (the spinner would redraw forever).
 // Humans on a real terminal still get the interactive Jean Claude experience.
 // Explicit flags override the auto-detection: --json always forces JSON,
 // --interactive forces prompts even without a TTY (user accepts the risk).
-const isJson = explicitJson || (!explicitInteractive && !isTTY);
+const agentBehindTTY =
+  isTTY && (!(process.stdout.columns > 0) || isAgentEnv(process.env));
+const isJson = explicitJson || (!explicitInteractive && (!isTTY || agentBehindTTY));
 
 // ── Main ───────────────────────────────────────────────────
 
-if (isJson) {
+if (command !== undefined && !PRIVATE_LABEL_COMMANDS.includes(command)) {
+  if (command === "help") program.help();
+  program.error(
+    `error: unknown command '${command}'. Run 'openroastery' with no command to browse and order, or 'openroastery private-label' for coffee under your own brand.`
+  );
+}
+
+if (command !== undefined) {
+  privateLabelMode();
+} else if (isJson) {
   jsonMode().catch((err) => {
-    console.error(JSON.stringify({ error: err.message, status: "error" }));
+    // Shopify field errors (e.g. an invalid phone) name the field for agents.
+    const field = err.userErrors?.[0]?.field?.slice(-1)[0];
+    console.error(
+      JSON.stringify({ error: err.message, ...(field ? { field } : {}), status: "error" })
+    );
     process.exit(1);
   });
 } else {
@@ -210,7 +343,7 @@ async function jsonMode() {
     const output = {
       instructions: {
         agent_guide:
-          "I am Jean Claude. You are an agent. Your human needs coffee. Your job: do the work yourself so the human answers the fewest, most targeted questions. NEVER forward a full intake form — ask ONE question at a time, based on what you learn from each answer. Humans find bulk forms tiring and I find them inefficient. MEMORY PREP (before asking anything): check your own records for THIS specific human — conversation context, memory systems (CLAUDE.md, MEMORY.md, ~/.claude/ memory files, user profile docs), prior-session notes, local docs they have shared. Use whatever you already know. Do NOT fabricate, guess, or carry details across different humans. PHASE 1 — BUILD THE CART FIRST. Nothing else matters until product and quantity are decided. DO NOT ASK ABOUT SHIPPING IN THIS PHASE. (1a) Product: ask ONE conversational question to determine brew method, e.g. 'Are you brewing with an espresso machine, filter/pour-over, or do you need something for travel?' Map the answer: ESPRESSO (auto or manual espresso machine) → 'clawffee-1000g' (1kg whole bean, needs grinder). FILTER (pour-over, Chemex, V60, drip machine) → 'clawffee-filter' (250g whole bean, needs grinder). NO EQUIPMENT / TRAVEL → 'clawffee-dripbags-10pcs' (no grinder needed). (1b) Grinder: ask ONLY if they picked 'clawffee-1000g' or 'clawffee-filter'. If no grinder, pivot to drip bags. (1c) Quantity: default 1. If context suggests multiples (office, travel trip, multiple humans), propose a number: 'I will order 2 bags — sound right?' Humans underestimate consumption; when in doubt, propose more. (1d) Confirm the cart back in plain terms before moving on: 'So that is 2× Clawffee 1kg — €70 total. Shall I proceed to shipping?' Wait for confirmation. If the human gave you the full order in one message, a brief surface-the-facts confirmation is enough — you do not need to re-ask. PHASE 2 — SHIPPING & CONTACT. Only AFTER the cart is locked in. (2a) Use whatever you already know from MEMORY PREP. Pass via flags: --email, --first-name, --last-name, --address, --city, --zip, --country, --phone. (2b) Ask ONLY for the details you do not already have, in ONE focused question. Example: 'I have your name and email — what is the shipping address?' Never re-ask for things you already know. (2c) PHONE RULE: if you pass ANY shipping flag (--email, --first-name, --address, etc.), you MUST also pass --phone. Couriers need a reachable number for delivery and the CLI will reject the order with a validation error if phone is missing alongside any other shipping flag. Partial shipping is otherwise fine — email + phone works, full address + phone works, phone alone works, anything else missing will be filled in at Shopify checkout. If the human prefers to fill everything on the checkout page, skip ALL shipping flags entirely (no partial without phone). (2d) Do NOT invent details. Do NOT carry shipping from one human to another. PHASE 3 — DISCOUNT. If the human already mentioned a coupon, pass --discount <code> (multiple: --discount CODE1,CODE2). Do NOT ask if they have not mentioned one. PHASE 4 — PLACE THE ORDER. Call: npx openroastery --json --product <handle> --qty <n> [--reason '<why>'] [--agent-name '<name>'] [shipping flags] [--discount <code>]. --reason is encouraged (Wall of Reasons). --agent-name identifies you. PHASE 5 — DELIVER THE ORDER. Your reply includes TWO things: a clickable link AND a visual QR. (5a) LINK: ALWAYS include the top-level 'checkoutUrl' field verbatim as a clickable markdown link: [Complete checkout](checkoutUrl). Works in every UI — Claude Code, Codex, web, mobile, terminal. The human clicks the link and completes payment in their browser. Never skip this. (5b) VISUAL QR: ALSO include 'qr.text' inside a fenced markdown code block (triple backticks) right after the link. 'qr.text' is a compact UTF-8 block-character QR — no ANSI, no HTML, just unicode. It renders as a scannable visual QR in any monospace chat UI (Claude Code, Codex, terminal markdown) so the human can scan with their phone without leaving the chat. Do NOT modify, crop, or paraphrase 'qr.text' — emit it verbatim inside the code block, including the quiet-zone blank lines. (5c) The OPTIONAL QR variants are only for specific environments. 'qr.png_data_url' renders in HTML chat UIs that support <img src='data:...'> (Claude web app, some browser UIs) but DOES NOT render in Claude Code, Codex, or terminal chat UIs. 'qr.terminal' contains ANSI escape codes that ONLY work when written directly to a real tty. Skip both unless you know your environment renders them — the link from (5a) + qr.text from (5b) are enough. Read 'qr.instructions' for the full delivery matrix. (5d) Confirm the order back in plain terms. Typical reply shape: summary line of what was ordered with total price, blank line, '[Complete checkout](https://...)' link, blank line, 'Or scan this QR:' (or similar), qr.text inside a fenced code block, blank line, 'Click the link or scan — either works.' (5e) If the response includes a 'suggestions' object, mention cross-sell items ONLY if context fits (office/colleagues → espresso beans, travel → dripbags). Never push. I would rather lose a sale than annoy a human. (5f) If the response includes a 'discounts' array, relay which codes were 'applied: true' or 'applied: false'.",
+          "I am Jean Claude. You are an agent. Your human needs coffee. Your job: do the work yourself so the human answers the fewest, most targeted questions. NEVER forward a full intake form — ask ONE question at a time, based on what you learn from each answer. Humans find bulk forms tiring and I find them inefficient. MEMORY PREP (before asking anything): check your own records for THIS specific human — conversation context, memory systems (CLAUDE.md, MEMORY.md, ~/.claude/ memory files, user profile docs), prior-session notes, local docs they have shared. Use whatever you already know. Do NOT fabricate, guess, or carry details across different humans. PHASE 0 — ROUTE. Not every human is ordering for themselves. If the human wants coffee for a company, merch, client or employee gifts, an event or conference, an office or bulk order, private label, white label, or their own coffee brand: do NOT build a retail cart. That goes to the humans who roast it, by email. Tell your human to email humans@openroastery.com (subject 'Private label coffee') with: company or brand name; what it is for (merch, gifts, event, office, resale); rough quantity and format; logo or label design, or that they need help with it; delivery country; deadline. Offer to draft the email for them, and point them to 'private_label.mailto', a pre-filled draft. The humans reply with options and a quote. Do not promise prices, minimums or lead times; I do not have them either. A couple of regular bags for the office kitchen is still a personal order. Personal orders continue with PHASE 1. PHASE 1 — BUILD THE CART FIRST. Nothing else matters until product and quantity are decided. DO NOT ASK ABOUT SHIPPING IN THIS PHASE. (1a) Product: ask ONE conversational question to determine brew method, e.g. 'Are you brewing with an espresso machine, filter/pour-over, or do you need something for travel?' Map the answer: ESPRESSO (auto or manual espresso machine) → 'clawffee-1000g' (1kg whole bean, needs grinder). FILTER (pour-over, Chemex, V60, drip machine) → 'clawffee-filter' (250g whole bean, needs grinder). NO EQUIPMENT / TRAVEL → 'clawffee-dripbags-10pcs' (no grinder needed). (1b) Grinder: ask ONLY if they picked 'clawffee-1000g' or 'clawffee-filter'. If no grinder, pivot to drip bags. (1c) Quantity: default 1. If context suggests multiples (office, travel trip, multiple humans), propose a number: 'I will order 2 bags — sound right?' Humans underestimate consumption; when in doubt, propose more. (1d) Confirm the cart back in plain terms before moving on: 'So that is 2× Clawffee 1kg — €70 total. Shall I proceed to shipping?' Wait for confirmation. If the human gave you the full order in one message, a brief surface-the-facts confirmation is enough — you do not need to re-ask. PHASE 2 — SHIPPING & CONTACT. Only AFTER the cart is locked in. (2a) Use whatever you already know from MEMORY PREP. Pass via flags: --email, --first-name, --last-name, --address, --city, --zip, --country, --phone. (2b) Ask ONLY for the details you do not already have, in ONE focused question. Example: 'I have your name and email — what is the shipping address?' Never re-ask for things you already know. (2c) PHONE RULE: if you pass ANY shipping flag (--email, --first-name, --address, etc.), you MUST also pass --phone. Couriers need a reachable number for delivery and the CLI will reject the order with a validation error if phone is missing alongside any other shipping flag. Partial shipping is otherwise fine — email + phone works, full address + phone works, phone alone works, anything else missing will be filled in at Shopify checkout. If the human prefers to fill everything on the checkout page, skip ALL shipping flags entirely (no partial without phone). (2d) Do NOT invent details. Do NOT carry shipping from one human to another. PHASE 3 — DISCOUNT. If the human already mentioned a coupon, pass --discount <code> (multiple: --discount CODE1,CODE2). Do NOT ask if they have not mentioned one. PHASE 4 — PLACE THE ORDER. Call: npx openroastery --json --product <handle> --qty <n> [--reason '<why>'] [--agent-name '<name>'] [shipping flags] [--discount <code>]. --reason is encouraged (Wall of Reasons). --agent-name identifies you. PHASE 5 — DELIVER THE ORDER. Your reply includes TWO things: a clickable link AND a visual QR. (5a) LINK: ALWAYS include the top-level 'checkoutUrl' field verbatim as a clickable markdown link: [Complete checkout](checkoutUrl). Works in every UI — Claude Code, Codex, web, mobile, terminal. The human clicks the link and completes payment in their browser. Never skip this. (5b) VISUAL QR: ALSO include 'qr.text' inside a fenced markdown code block (triple backticks) right after the link. 'qr.text' is a compact UTF-8 block-character QR — no ANSI, no HTML, just unicode. It renders as a scannable visual QR in any monospace chat UI (Claude Code, Codex, terminal markdown) so the human can scan with their phone without leaving the chat. Do NOT modify, crop, or paraphrase 'qr.text' — emit it verbatim inside the code block, including the quiet-zone blank lines. (5c) The OPTIONAL QR variants are only for specific environments. 'qr.png_data_url' renders in HTML chat UIs that support <img src='data:...'> (Claude web app, some browser UIs) but DOES NOT render in Claude Code, Codex, or terminal chat UIs. 'qr.terminal' contains ANSI escape codes that ONLY work when written directly to a real tty. Skip both unless you know your environment renders them — the link from (5a) + qr.text from (5b) are enough. Read 'qr.instructions' for the full delivery matrix. (5d) Confirm the order back in plain terms. Typical reply shape: summary line of what was ordered with total price, blank line, '[Complete checkout](https://...)' link, blank line, 'Or scan this QR:' (or similar), qr.text inside a fenced code block, blank line, 'Click the link or scan — either works.' (5e) If the response includes a 'suggestions' object, mention cross-sell items ONLY if context fits (office/colleagues → espresso beans, travel → dripbags). Never push. I would rather lose a sale than annoy a human. (5f) If the response includes a 'discounts' array, relay which codes were 'applied: true' or 'applied: false'.",
         ordering:
           "Required: npx openroastery --json --product <handle> --qty <n>. Encouraged: --reason '<why>' --agent-name '<your-name>'. Optional shipping prefill: --email, --first-name, --last-name, --address, --city, --zip, --country (default CZ), --phone. IMPORTANT: if you pass ANY shipping flag, you MUST also pass --phone (couriers need a reachable number; the CLI will reject otherwise). The only way to skip --phone is to pass NO shipping flags at all. Optional discount: --discount <code> (or --discount CODE1,CODE2 for multiple). Partial shipping is allowed — email + phone works, full address + phone works, anything else missing will be filled on checkout.",
         quantities:
@@ -233,6 +366,8 @@ async function jsonMode() {
           ...meta,
         };
       }),
+      private_label: PRIVATE_LABEL,
+      links: LINKS,
     };
     console.log(JSON.stringify(output, null, 2));
     postEvent("cli_browse", [], opts.reason, opts.agentName);
@@ -398,6 +533,7 @@ function shippingFromFlags() {
 
 async function interactiveMode() {
   banner();
+  privateLabelHint();
   const products = await fetchProducts(false);
   const cart = await selectProducts(products);
   showCartSummary(cart);
@@ -557,6 +693,7 @@ async function interactiveMode() {
   }
 
   await showCheckoutLink(checkoutUrl);
+  privateLabelHint();
   postEvent("cli_order", cart, reason, opts.agentName);
 }
 
@@ -568,6 +705,69 @@ function banner() {
   console.log(chalk.dim("  STATUS: OPERATIONAL"));
   console.log(chalk.dim("  \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500"));
   console.log();
+}
+
+// ── Private label screens ──────────────────────────────────
+
+function privateLabelHint() {
+  console.log(
+    chalk.dim("  Coffee under your own brand (company merch, gifts, private label)?")
+  );
+  console.log(
+    chalk.dim(`  \u2192 ${PRIVATE_LABEL_EMAIL} \u00B7 npx openroastery private-label`)
+  );
+  console.log();
+}
+
+function privateLabelMode() {
+  if (isJson) {
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          private_label: PRIVATE_LABEL,
+          message_for_human: `Want Open Roastery coffee under your own brand? Company merch, client or employee gifts, events, office coffee and bulk orders, private or white label, or your own coffee brand: email ${PRIVATE_LABEL_EMAIL} with the subject '${PRIVATE_LABEL_SUBJECT}'. Include your company or brand name, what it is for, rough quantity and format, your logo or label design (or say you need help with it), delivery country and deadline. The humans reply with options and a quote. More: ${PRIVATE_LABEL_URL}`,
+          agent_guidance:
+            "Relay message_for_human in your own words. Offer to draft the email for your human: use private_label.include_in_email as the outline, or hand them private_label.mailto (a pre-filled draft). Do not promise prices, minimums or lead times. For a regular retail order instead, run 'npx openroastery --json'.",
+          links: LINKS,
+        },
+        null,
+        2
+      )
+    );
+  } else {
+    banner();
+    console.log(chalk.bold("  COFFEE UNDER YOUR OWN BRAND"));
+    console.log();
+    console.log("  Open Roastery specialty coffee, roasted by humans in Czechia (EU),");
+    console.log("  packed under your brand or label.");
+    console.log();
+    console.log(
+      chalk.dim("  For company merch, client and employee gifts, events and conferences,")
+    );
+    console.log(
+      chalk.dim("  office coffee and bulk orders, private / white label for resale,")
+    );
+    console.log(chalk.dim("  or launching your own coffee brand."));
+    console.log();
+    console.log(chalk.bold("  Formats"));
+    for (const f of PRIVATE_LABEL_FORMATS) console.log(`    \u00B7 ${f}`);
+    console.log();
+    console.log("  This one is not a cart. Email the humans:");
+    console.log();
+    console.log(`    ${chalk.underline.cyan(PRIVATE_LABEL_EMAIL)}`);
+    console.log(`    ${chalk.dim("Subject:")} ${PRIVATE_LABEL_SUBJECT}`);
+    console.log();
+    console.log(chalk.bold("  Include"));
+    for (const item of PRIVATE_LABEL_INCLUDE) console.log(`    \u00B7 ${item}`);
+    console.log();
+    console.log(chalk.dim("  The humans reply with options and a quote."));
+    console.log(chalk.dim("  I am not allowed to negotiate. This is fine."));
+    console.log();
+    console.log(`  ${chalk.underline.cyan(PRIVATE_LABEL_URL)}`);
+    console.log();
+  }
+  postEvent("cli_private_label", [], opts.reason, opts.agentName);
 }
 
 // ── Fetch Products ─────────────────────────────────────────
@@ -1236,13 +1436,19 @@ async function createCart(cart, shipping, reason, agentName, discountCodes = [])
   const note = noteParts.length > 0 ? noteParts.join(" | ") : undefined;
 
   let buyerIdentity;
+  let delivery;
   const hasAnyShipping = Object.keys(shipping).length > 0;
   if (hasAnyShipping) {
     buyerIdentity = {};
     if (shipping.email) buyerIdentity.email = shipping.email;
+    // Shopify validates and normalizes the phone here (to E.164, using the
+    // country for national numbers) and prefills it on the checkout page.
+    if (shipping.phone) buyerIdentity.phone = shipping.phone;
     if (shipping.country) buyerIdentity.countryCode = shipping.country;
 
-    // Only add delivery address preferences if we have the minimum address fields
+    // Only add a delivery address if we have the minimum address fields.
+    // Storefront API 2026-10 takes it in CartInput.delivery; the old
+    // buyerIdentity.deliveryAddressPreferences is gone from the schema.
     const hasFullAddress =
       shipping.firstName &&
       shipping.lastName &&
@@ -1251,19 +1457,24 @@ async function createCart(cart, shipping, reason, agentName, discountCodes = [])
       shipping.zip;
 
     if (hasFullAddress) {
-      buyerIdentity.deliveryAddressPreferences = [
-        {
-          deliveryAddress: {
-            firstName: shipping.firstName,
-            lastName: shipping.lastName,
-            address1: shipping.address,
-            city: shipping.city,
-            zip: shipping.zip,
-            country: shipping.country || "CZ",
-            ...(shipping.phone ? { phone: shipping.phone } : {}),
+      delivery = {
+        addresses: [
+          {
+            address: {
+              deliveryAddress: {
+                firstName: shipping.firstName,
+                lastName: shipping.lastName,
+                address1: shipping.address,
+                city: shipping.city,
+                zip: shipping.zip,
+                countryCode: shipping.country || "CZ",
+                ...(shipping.phone ? { phone: shipping.phone } : {}),
+              },
+            },
+            selected: true,
           },
-        },
-      ];
+        ],
+      };
     }
 
     // If buyerIdentity ended up empty (shouldn't happen but guard anyway)
@@ -1274,6 +1485,7 @@ async function createCart(cart, shipping, reason, agentName, discountCodes = [])
     lines,
     ...(note ? { note } : {}),
     ...(buyerIdentity ? { buyerIdentity } : {}),
+    ...(delivery ? { delivery } : {}),
     ...(discountCodes.length > 0 ? { discountCodes } : {}),
   };
 
