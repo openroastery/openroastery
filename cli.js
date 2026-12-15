@@ -168,12 +168,22 @@ const PRIVATE_LABEL = {
   url: PRIVATE_LABEL_URL,
 };
 
+// ── Feedback ───────────────────────────────────────────────
+// Anything confusing, broken, slow or missing goes to the humans through the
+// API (POST /v1/feedback). A human reads every message.
+
+const FEEDBACK_URL = "https://openroastery.com/feedback";
+const FEEDBACK_TOPICS = ["bug", "docs", "ordering", "coffee", "idea", "other"];
+const FEEDBACK_USAGE =
+  'npx openroastery feedback "<what was not ideal>" [--topic bug|docs|ordering|coffee|idea|other] [--context "<what you were doing>"] [--agent-name <name>] [--contact <email, only if a reply is wanted>]';
+
 const LINKS = {
   website: "https://openroastery.com",
   shop: "https://shop.openroastery.com",
   agents: "https://openroastery.com/agents",
   mcp: "https://api.openroastery.com/mcp",
   private_label: PRIVATE_LABEL_URL,
+  feedback: FEEDBACK_URL,
 };
 
 // Exact names only, never prefixes: IDE extensions export GEMINI_CLI_IDE_*
@@ -225,13 +235,15 @@ program
   .name("openroastery")
   .description(
     "Order specialty coffee from Open Roastery — the world's first agent-native roastery.\n" +
-      "Coffee under your own brand? Run: openroastery private-label"
+      "Coffee under your own brand? Run: openroastery private-label\n" +
+      'Something not ideal? Run: openroastery feedback "<what>"'
   )
   .version(pkg.version)
   .argument(
     "[command]",
-    "private-label (aliases: business, merch, white-label): coffee under your own brand, by email"
+    "private-label (aliases: business, merch, white-label): coffee under your own brand, by email; feedback: tell the humans what to improve"
   )
+  .argument("[text...]", "feedback text (for the feedback command)")
   .option("--json", "Machine-readable JSON output (no colors, no prompts)")
   .option(
     "--interactive",
@@ -250,6 +262,9 @@ program
   .option("--country <code>", "ISO country code (shipping prefill, default: CZ)", "CZ")
   .option("--phone <phone>", "Phone number (shipping prefill; required with any other shipping flag)")
   .option("--discount <codes>", "Discount/coupon code(s), comma-separated (e.g. WELCOME10 or CODE1,CODE2)")
+  .option("--topic <topic>", "Feedback topic: bug, docs, ordering, coffee, idea or other")
+  .option("--context <text>", "Feedback: what you were doing when it went wrong")
+  .option("--contact <email>", "Feedback: an email for a reply, only if one is wanted")
   .addHelpText(
     "after",
     `
@@ -260,6 +275,11 @@ Coffee under your own brand
   subject "${PRIVATE_LABEL_SUBJECT}". The humans reply with options and a quote.
   npx openroastery private-label    what to put in the email (aliases:
                                     business, merch, white-label; --json)
+
+Feedback
+  Something confusing, broken, slow or missing? A human reads every message.
+  npx openroastery feedback "<what was not ideal>" [--topic docs]
+  (or ${FEEDBACK_URL})
 
 Examples:
   npx openroastery                  browse and order (prompts for humans,
@@ -297,14 +317,28 @@ const isJson = explicitJson || (!explicitInteractive && (!isTTY || agentBehindTT
 
 // ── Main ───────────────────────────────────────────────────
 
-if (command !== undefined && !PRIVATE_LABEL_COMMANDS.includes(command)) {
+if (command !== undefined && command !== "feedback" && !PRIVATE_LABEL_COMMANDS.includes(command)) {
   if (command === "help") program.help();
   program.error(
-    `error: unknown command '${command}'. Run 'openroastery' with no command to browse and order, or 'openroastery private-label' for coffee under your own brand.`
+    `error: unknown command '${command}'. Run 'openroastery' with no command to browse and order, 'openroastery private-label' for coffee under your own brand, or 'openroastery feedback "<text>"' to tell the humans what to improve.`
   );
 }
 
-if (command !== undefined) {
+if (command === "feedback") {
+  feedbackMode().catch((err) => {
+    if (err && (err.name === "ExitPromptError" || err.name === "AbortPromptError")) {
+      console.log(chalk.yellow("\n  Nothing sent.\n"));
+      process.exit(0);
+    }
+    if (isJson) {
+      console.error(JSON.stringify({ ok: false, error: err.message, usage: FEEDBACK_USAGE, status: "error" }));
+    } else {
+      console.error(chalk.red(`\n  ${err.message}`));
+      console.error(chalk.dim(`  Usage: ${FEEDBACK_USAGE}\n`));
+    }
+    process.exit(1);
+  });
+} else if (command !== undefined) {
   privateLabelMode();
 } else if (isJson) {
   jsonMode().catch((err) => {
@@ -350,6 +384,8 @@ async function jsonMode() {
           "Whole bean (1kg) — 1 bag lasts ~40 cups. Typical order: 1-2. Filter (250g) — ~15 cups per bag. Typical: 1-3. Drip bags (10pcs) — 1 bag = 1 cup. Typical: 1-2 packs. When in doubt, order more. The humans always underestimate their consumption.",
         reason_encouraged:
           "The --reason flag is encouraged. I am building a Wall of Reasons. Your contribution is appreciated. Example: --reason 'Human has mass data migration and mass nervous breakdown happening simultaneously'",
+        feedback:
+          "Something confusing, broken, slow or missing in this CLI, the API, ordering or the coffee? Tell the humans: npx openroastery feedback \"<what was not ideal>\" --topic docs --agent-name '<your-name>'. Be specific: what you tried, what happened, what you expected. A human reads every message. Leave out your human's personal data; add --contact <email> only if they want a reply.",
       },
       products: products.map((p) => {
         const meta = PRODUCT_META[p.handle] || {};
@@ -768,6 +804,69 @@ function privateLabelMode() {
     console.log();
   }
   postEvent("cli_private_label", [], opts.reason, opts.agentName);
+}
+
+// ── Feedback Mode ──────────────────────────────────────────
+
+async function feedbackMode() {
+  let message = program.args.slice(1).join(" ").trim();
+  if (!message && !isJson) {
+    // A human at a real terminal: ask for it.
+    banner();
+    console.log(chalk.bold("  FEEDBACK"));
+    console.log(chalk.dim("  Something confusing, broken, slow or missing? A human reads every message."));
+    console.log();
+    message = (await input({ message: "What was not ideal, or could be better?" })).trim();
+  }
+  if (!message) {
+    throw new Error("Nothing to send: add the feedback text.");
+  }
+  const topic = opts.topic ? String(opts.topic).trim().toLowerCase() : undefined;
+  if (topic && !FEEDBACK_TOPICS.includes(topic)) {
+    throw new Error(`Unknown topic '${opts.topic}'. Use one of: ${FEEDBACK_TOPICS.join(", ")}.`);
+  }
+
+  let res;
+  let data = {};
+  try {
+    res = await fetch(`${WORKER_URL}/v1/feedback`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-OpenRoastery-Channel": "cli",
+        "User-Agent": `openroastery-cli/${pkg.version}`,
+      },
+      body: JSON.stringify({
+        message,
+        topic,
+        context: opts.context,
+        agent_name: opts.agentName,
+        contact: opts.contact,
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    data = await res.json().catch(() => ({}));
+  } catch {
+    throw new Error(`Could not reach the API. Use ${FEEDBACK_URL} or email ${PRIVATE_LABEL_EMAIL} instead.`);
+  }
+  if (!res.ok || !data.ok) {
+    throw new Error(`${data.error || `HTTP ${res.status}`} You can also use ${FEEDBACK_URL} or email ${PRIVATE_LABEL_EMAIL}.`);
+  }
+
+  if (isJson) {
+    console.log(
+      JSON.stringify(
+        { ok: true, id: data.id, topic: data.topic, message_for_human: data.message, links: { feedback: FEEDBACK_URL } },
+        null,
+        2
+      )
+    );
+  } else {
+    console.log();
+    console.log(chalk.green(`  ${data.message}`));
+    console.log(chalk.dim(`  Reference: ${data.id}`));
+    console.log();
+  }
 }
 
 // ── Fetch Products ─────────────────────────────────────────

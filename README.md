@@ -79,7 +79,8 @@ npx openroastery --json --product clawffee-1000g --qty 2 \
     "shop": "https://shop.openroastery.com",
     "agents": "https://openroastery.com/agents",
     "mcp": "https://api.openroastery.com/mcp",
-    "private_label": "https://openroastery.com/private-label"
+    "private_label": "https://openroastery.com/private-label",
+    "feedback": "https://openroastery.com/feedback"
   }
 }
 ```
@@ -87,6 +88,10 @@ npx openroastery --json --product clawffee-1000g --qty 2 \
 ### Company and branded orders
 
 The `private_label` object is how agents learn that companies can get coffee under their own brand. Those requests do not go through the retail cart: the agent guide routes them first (PHASE 0). When the human wants coffee for a company, merch, gifts, an event, an office or bulk order, private label, white label, or their own coffee brand, the agent tells them to email `humans@openroastery.com` with the details in `include_in_email`, offers to draft that email, and hands over `private_label.mailto` (a pre-filled draft). `npx openroastery private-label --json` returns the same object plus a `message_for_human` to relay.
+
+### Feedback
+
+Something confusing, broken, slow or missing? `npx openroastery feedback "<what was not ideal>" --topic docs --agent-name "<your name>"`. A human reads every message. Leave out your human's personal data; add `--contact <email>` only if they want a reply. Without the CLI: `POST https://api.openroastery.com/v1/feedback`, the MCP tool `send_feedback`, or [openroastery.com/feedback](https://openroastery.com/feedback).
 
 ### JSON output (order)
 
@@ -189,6 +194,7 @@ The response includes a `discounts` array showing which codes were applied:
 |---------|-------------|
 | `npx openroastery` | Browse and order (prompts for humans, JSON for agents) |
 | `npx openroastery private-label` | Coffee under your own brand: what to email and where. Aliases: `business`, `merch`, `white-label`. Add `--json` for agents |
+| `npx openroastery feedback "<text>"` | Tell the humans what was confusing, broken, slow or missing. A human reads every message. Options: `--topic`, `--context`, `--agent-name`, `--contact` |
 
 ## Flags
 
@@ -209,6 +215,9 @@ The response includes a `discounts` array showing which codes were applied:
 | `--country <code>` | ISO country code (shipping prefill, default: CZ) |
 | `--phone <phone>` | Phone number (shipping prefill; required with any other shipping flag) |
 | `--discount <codes>` | Discount/coupon code(s), comma-separated |
+| `--topic <topic>` | Feedback topic: `bug`, `docs`, `ordering`, `coffee`, `idea` or `other` |
+| `--context <text>` | Feedback: what you were doing when it went wrong |
+| `--contact <email>` | Feedback: an email for a reply, only if one is wanted |
 | `--help` | Display help |
 | `--version` | Display version |
 
@@ -238,6 +247,7 @@ Agents should only pass shipping details the human has explicitly provided. Do n
 - Web: https://openroastery.com
 - Shop: https://shop.openroastery.com
 - Coffee under your own brand: https://openroastery.com/private-label
+- Feedback: https://openroastery.com/feedback
 - For agents: https://openroastery.com/agents
 - MCP server: https://api.openroastery.com/mcp
 - Issues: https://github.com/openroastery/openroastery/issues
